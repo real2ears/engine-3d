@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 직렬 4기통 GDI 엔진 투명 시뮬레이션</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js & OrbitControls CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <!-- Google Fonts: Inter & Noto Sans KR -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0b0f19;
+            font-family: 'Inter', 'Noto Sans KR', sans-serif;
+            color: #e2e8f0;
+            user-select: none;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+        /* 커스텀 슬라이더 스타일 */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: rgba(51, 65, 85, 0.8);
+            height: 6px;
+            border-radius: 999px;
+            outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #38bdf8;
+            cursor: pointer;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
+            transition: transform 0.15s ease;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+        }
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.78);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(148, 163, 184, 0.18);
+        }
+        /* 스크롤바 숨김 */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body>
+    <!-- 3D 캔버스 컨테이너 -->
+    <div id="canvas-container"></div>
+
+    <!-- 상단 헤더 & 실시간 엔진 상태 HUD -->
+    <header class="fixed top-3 left-3 right-3 z-10 pointer-events-none flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3">
+        <!-- 타이틀 & 타코미터 / 실시간 계측 HUD -->
+        <div class="glass-panel rounded-2xl p-3.5 sm:p-4 pointer-events-auto shadow-2xl w-full max-w-md">
+            <div class="flex items-center justify-between gap-4">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span id="status-dot" class="w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse"></span>
+                        <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">직렬 4기통 GDI 엔진 3D</h1>
+                    </div>
+                    <p class="text-[11px] sm:text-xs text-slate-400 mt-0.5">4행정 직분사 · 최대 7,000 RPM 시뮬레이션</p>
+                </div>
+                <div class="text-right">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400">크랭크각 (θ)</div>
+                    <div id="crank-angle-display" class="text-lg sm:text-xl font-bold font-mono text-sky-400">0.0°</div>
+                </div>
+            </div>
+
+            <!-- 타코미터 바 (0 ~ 7,000 RPM, 6,000~7,000 레드존) -->
+            <div class="mt-3">
+                <div class="flex items-baseline justify-between mb-1">
+                    <div class="flex items-baseline gap-1.5">
+                        <span id="hud-rpm" class="text-xl sm:text-2xl font-bold font-mono text-white">30</span>
+                        <span class="text-[11px] font-semibold text-slate-400">RPM</span>
+                    </div>
+                    <span id="hud-timescale-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-700">실시간 (1x)</span>
+                </div>
+                <div class="relative h-2.5 w-full bg-slate-800/90 rounded-full overflow-hidden border border-slate-700/70">
+                    <!-- 레드존 배경 구간 (6,000~7,000 RPM = 우측 14.3%) -->
+                    <div class="absolute top-0 right-0 h-full w-[14.28%] bg-rose-500/25 border-l border-rose-500/60"></div>
+                    <!-- 실제 타코미터 게이지 -->
+                    <div id="tacho-bar" class="h-full bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-400 transition-all duration-100 rounded-full" style="width: 0.4%;"></div>
+                </div>
+                <div class="flex justify-between text-[9px] font-mono text-slate-500 mt-0.5 px-0.5">
+                    <span>0</span>
+                    <span>2k</span>
+                    <span>4k</span>
+                    <span class="text-rose-400 font-bold">6k RED</span>
+                    <span class="text-rose-500 font-bold">7k</span>
+                </div>
+            </div>
+
+            <!-- 실시간 물리 계측치 (RPS, 초당 폭발, 피스톤 평균 속도) -->
+            <div class="grid grid-cols-3 gap-2 mt-2.5 pt-2.5 border-t border-slate-700/60 text-center">
+                <div class="bg-slate-900/50 rounded-lg py-1.5 px-1">
+                    <div class="text-[10px] text-slate-400">초당 회전</div>
+                    <div id="hud-rps" class="text-xs sm:text-sm font-mono font-bold text-slate-200">0.5 <span class="text-[10px] font-normal text-slate-400">RPS</span></div>
+                </div>
+                <div class="bg-slate-900/50 rounded-lg py-1.5 px-1">
+                    <div class="text-[10px] text-slate-400">초당 폭발</div>
+                    <div id="hud-explosions" class="text-xs sm:text-sm font-mono font-bold text-orange-400">1.0 <span class="text-[10px] font-normal text-slate-400">회/초</span></div>
+                </div>
+                <div class="bg-slate-900/50 rounded-lg py-1.5 px-1">
+                    <div class="text-[10px] text-slate-400">피스톤 평균속도</div>
+                    <div id="hud-piston-speed" class="text-xs sm:text-sm font-mono font-bold text-emerald-400">0.09 <span class="text-[10px] font-normal text-slate-400">m/s</span></div>
+                </div>
+            </div>
+
+            <!-- 점화 순서 -->
+            <div class="mt-2 pt-2 border-t border-slate-700/60 flex items-center justify-between text-xs">
+                <span class="text-slate-400">점화 순서 (Firing Order)</span>
+                <div class="flex items-center gap-1 font-mono font-bold">
+                    <span id="fo-1" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 transition-colors">1</span>
+                    <span class="text-slate-600">-</span>
+                    <span id="fo-3" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 transition-colors">3</span>
+                    <span class="text-slate-600">-</span>
+                    <span id="fo-4" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 transition-colors">4</span>
+                    <span class="text-slate-600">-</span>
+                    <span id="fo-2" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 transition-colors">2</span>
+                </div>
+            </div>
+
+            <!-- 고속 회전 주사율 한계(에일리어싱) 주의 배지 -->
+            <div id="aliasing-warning" class="hidden mt-2.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[11px] leading-snug flex items-start gap-2">
+                <span class="text-amber-400 font-bold">⚠</span>
+                <span>고속 회전 구간: 주사율 한계로 잔상 효과 적용 중 (정밀 관찰은 슬로우 모션 권장)</span>
+            </div>
+        </div>
+
+        <!-- 1~4번 실린더 실시간 상태 카드 -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pointer-events-auto">
+            <!-- JS에서 동적으로 상태를 업데이트할 4개 실린더 카드 -->
+            <div id="cyl-card-1" class="glass-panel rounded-xl p-2.5 min-w-[115px] shadow-xl transition-all">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-slate-300">#1 실린더</span>
+                    <span id="cyl-angle-1" class="text-[10px] font-mono text-slate-400">360°</span>
+                </div>
+                <div id="cyl-stroke-1" class="text-sm font-bold mt-1 text-orange-400">폭발</div>
+                <div class="flex gap-1 mt-1.5">
+                    <span id="cyl-inj-1" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">INJ</span>
+                    <span id="cyl-ign-1" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">IGN</span>
+                </div>
+            </div>
+
+            <div id="cyl-card-2" class="glass-panel rounded-xl p-2.5 min-w-[115px] shadow-xl transition-all">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-slate-300">#2 실린더</span>
+                    <span id="cyl-angle-2" class="text-[10px] font-mono text-slate-400">540°</span>
+                </div>
+                <div id="cyl-stroke-2" class="text-sm font-bold mt-1 text-slate-400">배기</div>
+                <div class="flex gap-1 mt-1.5">
+                    <span id="cyl-inj-2" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">INJ</span>
+                    <span id="cyl-ign-2" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">IGN</span>
+                </div>
+            </div>
+
+            <div id="cyl-card-3" class="glass-panel rounded-xl p-2.5 min-w-[115px] shadow-xl transition-all">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-slate-300">#3 실린더</span>
+                    <span id="cyl-angle-3" class="text-[10px] font-mono text-slate-400">180°</span>
+                </div>
+                <div id="cyl-stroke-3" class="text-sm font-bold mt-1 text-indigo-400">압축</div>
+                <div class="flex gap-1 mt-1.5">
+                    <span id="cyl-inj-3" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">INJ</span>
+                    <span id="cyl-ign-3" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">IGN</span>
+                </div>
+            </div>
+
+            <div id="cyl-card-4" class="glass-panel rounded-xl p-2.5 min-w-[115px] shadow-xl transition-all">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-slate-300">#4 실린더</span>
+                    <span id="cyl-angle-4" class="text-[10px] font-mono text-slate-400">0°</span>
+                </div>
+                <div id="cyl-stroke-4" class="text-sm font-bold mt-1 text-sky-400">흡입</div>
+                <div class="flex gap-1 mt-1.5">
+                    <span id="cyl-inj-4" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">INJ</span>
+                    <span id="cyl-ign-4" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700">IGN</span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- 하단 컨트롤 패널 -->
+    <footer class="fixed bottom-3 left-3 right-3 z-10 pointer-events-none flex flex-col xl:flex-row items-stretch xl:items-end justify-between gap-2.5">
+        <!-- 좌측: 카메라 시점 프리셋 & 시간 배속(슬로우 모션) -->
+        <div class="glass-panel rounded-2xl p-3 pointer-events-auto shadow-2xl flex flex-col gap-2.5">
+            <div>
+                <div class="text-[11px] font-semibold text-slate-400 mb-1.5 flex items-center justify-between gap-3">
+                    <span>카메라 시점 프리셋</span>
+                    <span class="text-[10px] text-slate-500 hidden sm:inline">드래그: 회전 · 휠: 줌 · 우클릭: 이동</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                    <button onclick="setCameraPreset('front')" class="preset-btn px-2.5 py-1.5 rounded-xl text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40 hover:bg-sky-500/30 transition active:scale-95">전체 정면</button>
+                    <button onclick="setCameraPreset('side')" class="preset-btn px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:bg-slate-700 transition active:scale-95">측면 단면</button>
+                    <button onclick="setCameraPreset('injector')" class="preset-btn px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:bg-slate-700 transition active:scale-95">인젝터·연소실 클로즈업</button>
+                    <button onclick="setCameraPreset('crank')" class="preset-btn px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:bg-slate-700 transition active:scale-95">크랭크축 하부</button>
+                </div>
+            </div>
+
+            <div class="border-t border-slate-700/60 pt-2">
+                <div class="text-[11px] font-semibold text-slate-400 mb-1.5">시간 배속 (슬로우 모션)</div>
+                <div class="flex flex-wrap gap-1.5" id="timescale-buttons">
+                    <button data-scale="1" onclick="setTimeScale(1, '실시간 (1x)')" class="ts-btn px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-sky-500 text-slate-950 transition active:scale-95">실시간 (1x)</button>
+                    <button data-scale="0.1" onclick="setTimeScale(0.1, '1/10x')" class="ts-btn px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700 hover:bg-slate-700 transition active:scale-95">1/10x</button>
+                    <button data-scale="0.02" onclick="setTimeScale(0.02, '1/50x')" class="ts-btn px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700 hover:bg-slate-700 transition active:scale-95">1/50x</button>
+                    <button data-scale="0.005" onclick="setTimeScale(0.005, '1/200x')" class="ts-btn px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700 hover:bg-slate-700 transition active:scale-95">1/200x</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 우측: 재생 제어, RPM 프리셋 & 로그 스케일 슬라이더 -->
+        <div class="glass-panel rounded-2xl p-3.5 pointer-events-auto shadow-2xl flex flex-col gap-3">
+            <!-- RPM 프리셋 버튼 -->
+            <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[11px] font-semibold text-slate-400 mr-1">RPM 프리셋:</span>
+                <button onclick="setRpmPreset(30)" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800/90 hover:bg-slate-700 text-sky-300 border border-slate-700 transition active:scale-95">30 RPM (관찰)</button>
+                <button onclick="setRpmPreset(800)" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800/90 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition active:scale-95">800 RPM (아이들링)</button>
+                <button onclick="setRpmPreset(3000)" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800/90 hover:bg-slate-700 text-amber-300 border border-slate-700 transition active:scale-95">3,000 RPM (주행)</button>
+                <button onclick="setRpmPreset(7000)" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 border border-rose-500/50 transition active:scale-95">7,000 RPM (레드존)</button>
+            </div>
+
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 pt-2 border-t border-slate-700/60">
+                <!-- 재생/일시정지 및 수동 스텝 -->
+                <div class="flex items-center gap-2">
+                    <button id="btn-play-pause" class="flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs transition shadow-lg shadow-sky-500/25 active:scale-95 min-w-[92px]">
+                        <span id="play-icon">❚❚</span>
+                        <span id="play-text">일시정지</span>
+                    </button>
+                    <button id="btn-step-45" title="크랭크각 +45° 수동 진행" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/70 font-mono text-xs font-semibold transition active:scale-95">+45°</button>
+                    <button id="btn-step-90" title="크랭크각 +90° 수동 진행" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/70 font-mono text-xs font-semibold transition active:scale-95">+90°</button>
+                </div>
+
+                <!-- 슬라이더 그룹 -->
+                <div class="flex flex-col sm:flex-row gap-3 sm:gap-5 border-t sm:border-t-0 sm:border-l border-slate-700/60 pt-3 sm:pt-0 sm:pl-4">
+                    <!-- 로그 스케일 RPM 슬라이더 (5 ~ 7,000 RPM) -->
+                    <div class="flex flex-col gap-1 min-w-[165px]">
+                        <div class="flex justify-between text-[11px]">
+                            <span class="text-slate-400">회전 속도 (로그)</span>
+                            <span id="rpm-value" class="font-mono font-bold text-sky-400">30 RPM</span>
+                        </div>
+                        <input id="rpm-slider" type="range" min="0" max="1000" value="247" step="1">
+                    </div>
+
+                    <!-- 실린더 블록 투명도 슬라이더 -->
+                    <div class="flex flex-col gap-1 min-w-[130px]">
+                        <div class="flex justify-between text-[11px]">
+                            <span class="text-slate-400">실린더 투명도</span>
+                            <span id="opacity-value" class="font-mono font-bold text-emerald-400">20%</span>
+                        </div>
+                        <input id="opacity-slider" type="range" min="0" max="100" value="20" step="1">
+                    </div>
+                </div>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        // ============================================================================
+        // 1. 시뮬레이션 상태 및 엔진 기구학 상수 정의
+        // ============================================================================
+        const ENGINE = {
+            numCylinders: 4,
+            boreSpacing: 2.25,        // 실린더 중심 간격
+            boreRadius: 0.85,         // 실린더 내경 반지름
+            crankRadius: 0.95,        // 크랭크 반지름 (R) -> 행정(Stroke) = 2R = 1.9
+            conRodLength: 3.1,        // 커넥팅 로드 길이 (L)
+            pistonHeight: 1.05,       // 피스톤 높이
+            clearanceHeight: 0.55,    // 상사점(TDC) 연소실 간극 높이
+            strokeMeters: 0.086,      // 실제 행정 길이 86mm (피스톤 평균 속도 계산용)
+            minRpm: 5,
+            maxRpm: 7000,
+            // 점화 순서 1-3-4-2에 따른 각 실린더의 국소 행정각 오프셋 (도)
+            phaseOffsets: [360, 540, 180, 0]
+        };
+
+        // 상사점(TDC) 및 실린더 헤드 기준 Y좌표 계산
+        const TDC_PIN_Y = ENGINE.crankRadius + ENGINE.conRodLength;          // 피스톤 핀 최고점
+        const TDC_CROWN_Y = TDC_PIN_Y + ENGINE.pistonHeight * 0.55;          // 피스톤 상단 최고점
+        const HEAD_DECK_Y = TDC_CROWN_Y + ENGINE.clearanceHeight;            // 실린더 헤드 바닥면
+
+        // 시뮬레이션 제어 상태
+        const state = {
+            crankAngle: 0,            // 기준 크랭크각 θ (0 ~ 720°)
+            rpm: 30,                  // 기본 30 RPM (관찰용)
+            timeScale: 1.0,           // 시간 배속 (1, 0.1, 0.02, 0.005)
+            isPlaying: true,
+            blockOpacity: 0.20,       // 기본 투명도 20%
+            vibTime: 0,               // 고주파 진동 누적 시간
+            cameraLerp: {
+                active: false,
+                targetPos: new THREE.Vector3(),
+                targetLook: new THREE.Vector3()
+            }
+        };
+
+        // Three.js 핵심 객체
+        let scene, camera, renderer, controls;
+        let engineRootGroup;          // 고속 진동(Vibration) 적용을 위한 엔진 전체 루트 그룹
+        let crankShaftGroup;
+        let crankGhostGroup;          // 크랭크축 잔상(Motion Blur) 그룹
+        let cylinderBlockMeshes = []; // 투명도 조절 대상 메쉬 배열
+        const cylinders = [];         // 4개 실린더별 부품 및 파티클 데이터
+
+        // 로그 스케일 변환 헬퍼 (슬라이더 0~1000 <-> 5~7000 RPM)
+        function sliderToRpm(val) {
+            return Math.round(ENGINE.minRpm * Math.pow(ENGINE.maxRpm / ENGINE.minRpm, val / 1000));
+        }
+        function rpmToSlider(rpm) {
+            const clamped = Math.max(ENGINE.minRpm, Math.min(ENGINE.maxRpm, rpm));
+            return Math.round(1000 * Math.log(clamped / ENGINE.minRpm) / Math.log(ENGINE.maxRpm / ENGINE.minRpm));
+        }
+
+        // ============================================================================
+        // 2. Three.js 씬, 카메라, 조명 및 재질 초기화
+        // ============================================================================
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0b0f19);
+            scene.fog = new THREE.FogExp2(0x0b0f19, 0.022);
+
+            camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 4.2, 13.5);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.15;
+            container.appendChild(renderer.domElement);
+
+            // OrbitControls 설정
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.06;
+            controls.target.set(0, 2.8, 0);
+            controls.minDistance = 3.0;
+            controls.maxDistance = 26.0;
+            controls.addEventListener('start', () => {
+                // 사용자가 직접 조작하면 프리셋 자동 이동 중단
+                state.cameraLerp.active = false;
+            });
+
+            // 조명 구성 (스튜디오 3점 조명 + 환경광)
+            const ambientLight = new THREE.AmbientLight(0xcbd5e1, 0.55);
+            scene.add(ambientLight);
+
+            const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.6);
+            scene.add(hemiLight);
+
+            const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+            keyLight.position.set(8, 14, 10);
+            keyLight.castShadow = true;
+            keyLight.shadow.mapSize.width = 2048;
+            keyLight.shadow.mapSize.height = 2048;
+            scene.add(keyLight);
+
+            const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
+            fillLight.position.set(-10, 5, -8);
+            scene.add(fillLight);
+
+            const rimLight = new THREE.DirectionalLight(0xf97316, 0.4);
+            rimLight.position.set(0, -6, 6);
+            scene.add(rimLight);
+
+            // 바닥 그리드 (공간감 제공)
+            const grid = new THREE.GridHelper(32, 32, 0x1e293b, 0x111827);
+            grid.position.y = -2.4;
+            scene.add(grid);
+
+            // 3D 엔진 모델 조립
+            buildEngine();
+
+            // 리사이즈 이벤트
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // ============================================================================
+        // 3. 3D 직렬 4기통 GDI 엔진 모델 구축
+        // ============================================================================
+        function buildEngine() {
+            engineRootGroup = new THREE.Group();
+            scene.add(engineRootGroup);
+
+            // 공통 금속/유리 재질
+            const matSteel = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.25 });
+            const matDarkSteel = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.35 });
+            const matAluminum = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.75, roughness: 0.28 });
+            const matPistonRing = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.9, roughness: 0.2 });
+            const matIntakeValve = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.65, roughness: 0.25 });
+            const matExhaustValve = new THREE.MeshStandardMaterial({ color: 0xfb7185, metalness: 0.65, roughness: 0.25 });
+            const matInjector = new THREE.MeshStandardMaterial({ color: 0x10b981, metalness: 0.5, roughness: 0.3 });
+            const matCeramic = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.1, roughness: 0.2 });
+            const matFuelRail = new THREE.MeshStandardMaterial({ color: 0x059669, metalness: 0.7, roughness: 0.25 });
+
+            // 고속 회전 잔상(Motion Blur Ghosting) 재질
+            const matGhost = new THREE.MeshBasicMaterial({
+                color: 0x7dd3fc,
+                transparent: true,
+                opacity: 0.0,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            // 투명 실린더 블록 재질
+            const matGlassBlock = new THREE.MeshPhysicalMaterial({
+                color: 0x93c5fd,
+                metalness: 0.05,
+                roughness: 0.1,
+                transparent: true,
+                opacity: state.blockOpacity,
+                depthWrite: false,
+                side: THREE.DoubleSide
+            });
+
+            // ------------------------------------------------------------------------
+            // 3-1. 180° 플랫플레인 크랭크축 (1·4번 동위상, 2·3번 180° 반위상)
+            // ------------------------------------------------------------------------
+            crankShaftGroup = new THREE.Group();
+            engineRootGroup.add(crankShaftGroup);
+
+            crankGhostGroup = new THREE.Group();
+            engineRootGroup.add(crankGhostGroup);
+
+            const totalSpan = ENGINE.boreSpacing * 3 + 2.4;
+            // 메인 저널(중심축)
+            const mainAxisGeo = new THREE.CylinderGeometry(0.26, 0.26, totalSpan, 24);
+            mainAxisGeo.rotateZ(Math.PI / 2);
+            const mainAxis = new THREE.Mesh(mainAxisGeo, matDarkSteel);
+            crankShaftGroup.add(mainAxis);
+
+            // 플라이휠 (좌측 끝단)
+            const flywheelGeo = new THREE.CylinderGeometry(1.45, 1.45, 0.35, 36);
+            flywheelGeo.rotateZ(Math.PI / 2);
+            const flywheel = new THREE.Mesh(flywheelGeo, matDarkSteel);
+            flywheel.position.x = -totalSpan / 2 - 0.15;
+            crankShaftGroup.add(flywheel);
+
+            // 풀리 (우측 끝단)
+            const pulleyGeo = new THREE.CylinderGeometry(0.65, 0.65, 0.3, 24);
+            pulleyGeo.rotateZ(Math.PI / 2);
+            const pulley = new THREE.Mesh(pulleyGeo, matSteel);
+            pulley.position.x = totalSpan / 2 + 0.15;
+            crankShaftGroup.add(pulley);
+
+            // ------------------------------------------------------------------------
+            // 3-2. 공통 고압 연료 레일 (GDI Fuel Rail)
+            // ------------------------------------------------------------------------
+            const fuelRailGeo = new THREE.CylinderGeometry(0.14, 0.14, ENGINE.boreSpacing * 3.4, 16);
+            fuelRailGeo.rotateZ(Math.PI / 2);
+            const fuelRail = new THREE.Mesh(fuelRailGeo, matFuelRail);
+            fuelRail.position.set(0, HEAD_DECK_Y + 1.25, 0.92);
+            engineRootGroup.add(fuelRail);
+
+            // ------------------------------------------------------------------------
+            // 3-3. 외곽 반투명 실린더 블록 케이싱
+            // ------------------------------------------------------------------------
+            const blockHeight = HEAD_DECK_Y - 1.3;
+            const blockGeo = new THREE.BoxGeometry(ENGINE.boreSpacing * 4 + 0.5, blockHeight, ENGINE.boreRadius * 2 + 0.7);
+            const blockMesh = new THREE.Mesh(blockGeo, matGlassBlock);
+            blockMesh.position.set(0, 1.3 + blockHeight / 2, 0);
+            engineRootGroup.add(blockMesh);
+            cylinderBlockMeshes.push(blockMesh);
+
+            // 블록 모서리 와이어프레임 (투명도가 0%여도 실린더 외곽 윤곽 확인 가능)
+            const blockEdges = new THREE.EdgesGeometry(blockGeo);
+            const blockWire = new THREE.LineSegments(blockEdges, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.22 }));
+            blockWire.position.copy(blockMesh.position);
+            engineRootGroup.add(blockWire);
+
+            // ------------------------------------------------------------------------
+            // 3-4. 1~4번 실린더 개별 구성 (크랭크핀, 커넥팅로드, 피스톤, 밸브, 인젝터, 파티클, 잔상)
+            // ------------------------------------------------------------------------
+            for (let i = 0; i < ENGINE.numCylinders; i++) {
+                const xPos = (i - 1.5) * ENGINE.boreSpacing;
+                const isOuter = (i === 0 || i === 3); // 1번, 4번 동위상 / 2번, 3번 180° 반위상
+                const pinDirY = isOuter ? 1 : -1;    // 초기 θ=0 기준 크랭크핀 Y방향
+
+                // 크랭크 웹(카운터웨이트) 2개 & 크랭크핀 1개
+                const webGeo = new THREE.BoxGeometry(0.22, ENGINE.crankRadius + 0.75, 0.75);
+                [-0.42, 0.42].forEach(offsetX => {
+                    const web = new THREE.Mesh(webGeo, matSteel);
+                    web.position.set(xPos + offsetX, pinDirY * (ENGINE.crankRadius * 0.35), 0);
+                    crankShaftGroup.add(web);
+                });
+
+                const crankPinGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.86, 20);
+                crankPinGeo.rotateZ(Math.PI / 2);
+                const crankPin = new THREE.Mesh(crankPinGeo, matAluminum);
+                crankPin.position.set(xPos, pinDirY * ENGINE.crankRadius, 0);
+                crankShaftGroup.add(crankPin);
+
+                // 크랭크핀 잔상 링 (고속 회전 시 원형 궤적 잔상)
+                const crankGhostRing = new THREE.Mesh(new THREE.TorusGeometry(ENGINE.crankRadius, 0.16, 8, 28), matGhost);
+                crankGhostRing.rotation.y = Math.PI / 2;
+                crankGhostRing.position.set(xPos, 0, 0);
+                crankGhostGroup.add(crankGhostRing);
+
+                // 투명 실린더 슬리브 (원통 벽)
+                const sleeveHeight = HEAD_DECK_Y - 1.45;
+                const sleeveGeo = new THREE.CylinderGeometry(ENGINE.boreRadius, ENGINE.boreRadius, sleeveHeight, 32, 1, true);
+                const sleeveMesh = new THREE.Mesh(sleeveGeo, matGlassBlock);
+                sleeveMesh.position.set(xPos, 1.45 + sleeveHeight / 2, 0);
+                engineRootGroup.add(sleeveMesh);
+                cylinderBlockMeshes.push(sleeveMesh);
+
+                // 실린더 상단/하단 링 가이드
+                const ringGuideGeo = new THREE.TorusGeometry(ENGINE.boreRadius, 0.025, 10, 36);
+                ringGuideGeo.rotateX(Math.PI / 2);
+                const topRing = new THREE.Mesh(ringGuideGeo, matSteel);
+                topRing.position.set(xPos, HEAD_DECK_Y, 0);
+                engineRootGroup.add(topRing);
+
+                // 커넥팅 로드 그룹 (원점이 크랭크핀 중심, +Y 방향으로 피스톤핀까지 뻗음)
+                const conRodGroup = new THREE.Group();
+                const rodShaftGeo = new THREE.BoxGeometry(0.22, ENGINE.conRodLength, 0.18);
+                const rodShaft = new THREE.Mesh(rodShaftGeo, matSteel);
+                rodShaft.position.y = ENGINE.conRodLength / 2;
+                conRodGroup.add(rodShaft);
+
+                const bigEndGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.38, 20);
+                bigEndGeo.rotateZ(Math.PI / 2);
+                const bigEnd = new THREE.Mesh(bigEndGeo, matDarkSteel);
+                conRodGroup.add(bigEnd);
+
+                const smallEndGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.34, 16);
+                smallEndGeo.rotateZ(Math.PI / 2);
+                const smallEnd = new THREE.Mesh(smallEndGeo, matDarkSteel);
+                smallEnd.position.y = ENGINE.conRodLength;
+                conRodGroup.add(smallEnd);
+                engineRootGroup.add(conRodGroup);
+
+                // 피스톤 그룹 (원점이 피스톤 핀 중심)
+                const pistonGroup = new THREE.Group();
+                const pistonBodyGeo = new THREE.CylinderGeometry(ENGINE.boreRadius * 0.94, ENGINE.boreRadius * 0.94, ENGINE.pistonHeight, 32);
+                const pistonBody = new THREE.Mesh(pistonBodyGeo, matAluminum);
+                pistonBody.position.y = ENGINE.pistonHeight * 0.05;
+                pistonGroup.add(pistonBody);
+
+                // 피스톤 링 3개
+                [0.42, 0.30, 0.18].forEach(ry => {
+                    const pRingGeo = new THREE.TorusGeometry(ENGINE.boreRadius * 0.945, 0.024, 8, 32);
+                    pRingGeo.rotateX(Math.PI / 2);
+                    const pRing = new THREE.Mesh(pRingGeo, matPistonRing);
+                    pRing.position.y = ry;
+                    pistonGroup.add(pRing);
+                });
+
+                // 피스톤 핀 (리스트 핀)
+                const wristPinGeo = new THREE.CylinderGeometry(0.14, 0.14, ENGINE.boreRadius * 1.65, 16);
+                wristPinGeo.rotateZ(Math.PI / 2);
+                const wristPin = new THREE.Mesh(wristPinGeo, matDarkSteel);
+                pistonGroup.add(wristPin);
+                engineRootGroup.add(pistonGroup);
+
+                // 고속 회전 잔상(Motion Blur Ghost) - 피스톤 & 커넥팅 로드 2개 위상 지연 복제본
+                const ghosts = [];
+                for (let g = 0; g < 2; g++) {
+                    const gPiston = new THREE.Mesh(pistonBodyGeo, matGhost);
+                    const gRod = new THREE.Group();
+                    const gRodShaft = new THREE.Mesh(rodShaftGeo, matGhost);
+                    gRodShaft.position.y = ENGINE.conRodLength / 2;
+                    gRod.add(gRodShaft);
+                    engineRootGroup.add(gPiston, gRod);
+                    ghosts.push({ piston: gPiston, rod: gRod, lagDeg: (g + 1) * 32 });
+                }
+
+                // 흡기 밸브 (앞쪽 좌측 / Z = +0.34) & 배기 밸브 (뒤쪽 / Z = -0.34)
+                const intakeValve = createValveMesh(matIntakeValve);
+                intakeValve.position.set(xPos - 0.22, HEAD_DECK_Y, 0.34);
+                engineRootGroup.add(intakeValve);
+
+                const exhaustValve = createValveMesh(matExhaustValve);
+                exhaustValve.position.set(xPos + 0.22, HEAD_DECK_Y, -0.34);
+                engineRootGroup.add(exhaustValve);
+
+                // 중앙 점화플러그 (Spark Plug)
+                const sparkPlugGroup = new THREE.Group();
+                const plugHex = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.35, 6), matSteel);
+                plugHex.position.y = 0.25;
+                const plugCeramic = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.55, 12), matCeramic);
+                plugCeramic.position.y = 0.65;
+                const plugTip = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.16, 8), matDarkSteel);
+                plugTip.position.y = -0.05;
+                sparkPlugGroup.add(plugHex, plugCeramic, plugTip);
+                sparkPlugGroup.position.set(xPos, HEAD_DECK_Y, 0);
+                engineRootGroup.add(sparkPlugGroup);
+
+                // 점화 스파크 섬광 메쉬 + 포인트 라이트
+                const sparkGlowMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb, transparent: true, opacity: 0 });
+                const sparkGlow = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), sparkGlowMat);
+                sparkGlow.position.set(xPos, HEAD_DECK_Y - 0.12, 0);
+                engineRootGroup.add(sparkGlow);
+
+                const sparkLight = new THREE.PointLight(0xffaa33, 0, 4.5);
+                sparkLight.position.set(xPos, HEAD_DECK_Y - 0.25, 0);
+                engineRootGroup.add(sparkLight);
+
+                // 고압 연료 인젝터 노즐 (GDI Injector - 앞쪽 측면에서 연소실 중앙으로 비스듬히 배치)
+                const injectorGroup = new THREE.Group();
+                const injBody = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.85, 12), matInjector);
+                injBody.position.y = 0.42;
+                const injNozzle = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.18, 12), matSteel);
+                injNozzle.rotation.x = Math.PI;
+                injNozzle.position.y = -0.05;
+                injectorGroup.add(injBody, injNozzle);
+                injectorGroup.position.set(xPos + 0.32, HEAD_DECK_Y + 0.02, 0.52);
+                injectorGroup.rotation.x = 0.42; // 연소실 안쪽으로 기울임
+                injectorGroup.rotation.z = 0.22;
+                engineRootGroup.add(injectorGroup);
+
+                // 연소실 내부 가스/화염 볼륨 (피스톤 상단과 헤드 사이를 채우는 반투명 원통)
+                const gasMat = new THREE.MeshBasicMaterial({
+                    color: 0x38bdf8,
+                    transparent: true,
+                    opacity: 0.0,
+                    depthWrite: false,
+                    blending: THREE.AdditiveBlending
+                });
+                const gasGeo = new THREE.CylinderGeometry(ENGINE.boreRadius * 0.90, ENGINE.boreRadius * 0.90, 1.0, 24);
+                const gasMesh = new THREE.Mesh(gasGeo, gasMat);
+                gasMesh.position.set(xPos, HEAD_DECK_Y - 0.5, 0);
+                engineRootGroup.add(gasMesh);
+
+                // GDI 고압 연료 분사 스프레이 파티클 시스템
+                const particleCount = 140;
+                const pPositions = new Float32Array(particleCount * 3);
+                const pData = [];
+                for (let p = 0; p < particleCount; p++) {
+                    pData.push({
+                        life: Math.random(),
+                        speed: 0.7 + Math.random() * 0.8,
+                        spreadX: (Math.random() - 0.5) * 0.95,
+                        spreadZ: (Math.random() - 0.5) * 0.95
+                    });
+                }
+                const pGeo = new THREE.BufferGeometry();
+                pGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+                const pMat = new THREE.PointsMaterial({
+                    color: 0x34d399,
+                    size: 0.095,
+                    transparent: true,
+                    opacity: 0.0,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false
+                });
+                const sprayPoints = new THREE.Points(pGeo, pMat);
+                engineRootGroup.add(sprayPoints);
+
+                cylinders.push({
+                    index: i + 1,
+                    xPos,
+                    phaseOffset: ENGINE.phaseOffsets[i],
+                    conRodGroup,
+                    pistonGroup,
+                    ghosts,
+                    matGhost,
+                    intakeValve,
+                    exhaustValve,
+                    sparkGlow,
+                    sparkLight,
+                    gasMesh,
+                    sprayPoints,
+                    pData,
+                    nozzleOrigin: new THREE.Vector3(xPos + 0.25, HEAD_DECK_Y - 0.04, 0.44)
+                });
+            }
+        }
+
+        // 밸브 메쉬 생성 헬퍼 함수
+        function createValveMesh(material) {
+            const group = new THREE.Group();
+            const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.05, 10), material);
+            stem.position.y = 0.52;
+            const head = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.07, 18), material);
+            head.position.y = -0.02;
+            group.add(stem, head);
+            return group;
+        }
+
+        // ============================================================================
+        // 4. 엔진 기구학, 4행정 사이클, 고속 회전 효과 및 HUD 업데이트
+        // ============================================================================
+        function updateTelemetryHUD(effectiveRpm) {
+            const rpm = state.rpm;
+            const rps = rpm / 60;
+            const explosionsPerSec = rpm / 30; // 직렬 4기통 4행정: 1회전당 2회 폭발
+            const meanPistonSpeed = 2 * ENGINE.strokeMeters * rps;
+
+            document.getElementById('hud-rpm').textContent = rpm.toLocaleString();
+            document.getElementById('hud-rps').innerHTML = `${rps.toFixed(1)} <span class="text-[10px] font-normal text-slate-400">RPS</span>`;
+            document.getElementById('hud-explosions').innerHTML = `${explosionsPerSec.toFixed(1)} <span class="text-[10px] font-normal text-slate-400">회/초</span>`;
+            document.getElementById('hud-piston-speed').innerHTML = `${meanPistonSpeed.toFixed(2)} <span class="text-[10px] font-normal text-slate-400">m/s</span>`;
+
+            // 타코미터 바 업데이트 (6,000 RPM 이상 레드존 강조)
+            const tachoBar = document.getElementById('tacho-bar');
+            const pct = Math.min(100, (rpm / ENGINE.maxRpm) * 100);
+            tachoBar.style.width = `${pct}%`;
+
+            const statusDot = document.getElementById('status-dot');
+            if (rpm >= 6000) {
+                tachoBar.className = 'h-full bg-gradient-to-r from-amber-400 via-rose-500 to-red-600 transition-all duration-100 rounded-full shadow-[0_0_12px_rgba(244,63,94,0.85)]';
+                statusDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping';
+            } else {
+                tachoBar.className = 'h-full bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-400 transition-all duration-100 rounded-full';
+                statusDot.className = 'w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse';
+            }
+
+            // 고속 회전 에일리어싱 주의 배지 표시 (실시간 1x 기준 약 600 RPM 이상 시각 속도)
+            const warnEl = document.getElementById('aliasing-warning');
+            if (state.isPlaying && effectiveRpm >= 600) {
+                warnEl.classList.remove('hidden');
+            } else {
+                warnEl.classList.add('hidden');
+            }
+        }
+
+        function updateEngine(dt) {
+            // 시간 배속이 반영된 시각적 유효 RPM
+            const effectiveRpm = state.rpm * state.timeScale;
+
+            // 크랭크각 진행 (RPM -> deg/sec: effectiveRpm * 6)
+            if (state.isPlaying) {
+                state.crankAngle = (state.crankAngle + effectiveRpm * 6 * dt) % 720;
+            }
+
+            // 고속 회전 시 엔진 블록 미세 고주파 진동 (Engine Vibration)
+            if (state.isPlaying && effectiveRpm > 120) {
+                const vibIntensity = Math.min(1, (effectiveRpm - 120) / 2500);
+                state.vibTime += dt * (25 + vibIntensity * 95);
+                const amp = vibIntensity * 0.028;
+                engineRootGroup.position.x = Math.sin(state.vibTime * 1.7) * amp;
+                engineRootGroup.position.y = Math.cos(state.vibTime * 2.3) * amp * 1.2;
+                engineRootGroup.rotation.z = Math.sin(state.vibTime * 1.3) * amp * 0.35;
+            } else {
+                engineRootGroup.position.set(0, 0, 0);
+                engineRootGroup.rotation.z = 0;
+            }
+
+            // 고속 회전 잔상(Motion Blur Ghosting) 강도 계산
+            const blurFactor = (state.isPlaying && effectiveRpm > 250)
+                ? Math.min(1, (effectiveRpm - 250) / 1500)
+                : 0;
+            if (cylinders.length > 0) {
+                cylinders[0].matGhost.opacity = blurFactor * 0.24;
+            }
+
+            const thetaRad = THREE.MathUtils.degToRad(state.crankAngle);
+            // 크랭크축 회전 (YZ 평면 회전 -> X축 회전)
+            crankShaftGroup.rotation.x = thetaRad;
+
+            // 크랭크각 및 계측 HUD 업데이트
+            document.getElementById('crank-angle-display').textContent = `${state.crankAngle.toFixed(1)}°`;
+            updateTelemetryHUD(effectiveRpm);
+
+            // 점화 순서 하이라이트 초기화
+            [1, 2, 3, 4].forEach(n => {
+                const el = document.getElementById(`fo-${n}`);
+                el.className = 'px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 transition-colors';
+            });
+
+            // 4개 실린더 개별 업데이트
+            cylinders.forEach(cyl => {
+                // 국소 행정각 (0° ~ 720°)
+                const localDeg = (state.crankAngle + cyl.phaseOffset) % 720;
+                const localRad = THREE.MathUtils.degToRad(localDeg);
+
+                // 1) 정확한 크랭크-슬라이더 기구학 계산
+                const yc = ENGINE.crankRadius * Math.cos(localRad);
+                const zc = ENGINE.crankRadius * Math.sin(localRad);
+                const yp = yc + Math.sqrt(Math.max(0.001, ENGINE.conRodLength * ENGINE.conRodLength - zc * zc));
+
+                cyl.pistonGroup.position.set(cyl.xPos, yp, 0);
+                cyl.conRodGroup.position.set(cyl.xPos, yc, zc);
+                cyl.conRodGroup.rotation.x = Math.atan2(-zc, yp - yc);
+
+                // 잔상(Motion Blur) 메쉬 위치 갱신
+                cyl.ghosts.forEach(g => {
+                    const visible = blurFactor > 0.01;
+                    g.piston.visible = visible;
+                    g.rod.visible = visible;
+                    if (visible) {
+                        const gRad = THREE.MathUtils.degToRad((localDeg - g.lagDeg + 720) % 720);
+                        const gyc = ENGINE.crankRadius * Math.cos(gRad);
+                        const gzc = ENGINE.crankRadius * Math.sin(gRad);
+                        const gyp = gyc + Math.sqrt(Math.max(0.001, ENGINE.conRodLength * ENGINE.conRodLength - gzc * gzc));
+                        g.piston.position.set(cyl.xPos, gyp + ENGINE.pistonHeight * 0.05, 0);
+                        g.rod.position.set(cyl.xPos, gyc, gzc);
+                        g.rod.rotation.x = Math.atan2(-gzc, gyp - gyc);
+                    }
+                });
+
+                // 2) 흡·배기 밸브 리프트 계산
+                let intakeLift = 0;
+                let exhaustLift = 0;
+                if (localDeg >= 0 && localDeg < 180) {
+                    intakeLift = Math.sin(THREE.MathUtils.degToRad(localDeg)) * 0.32;
+                } else if (localDeg >= 540 && localDeg < 720) {
+                    exhaustLift = Math.sin(THREE.MathUtils.degToRad(localDeg - 540)) * 0.32;
+                }
+                cyl.intakeValve.position.y = HEAD_DECK_Y - intakeLift;
+                cyl.exhaustValve.position.y = HEAD_DECK_Y - exhaustLift;
+
+                // 3) 연소실 가스 볼륨 크기 및 위치 조정
+                const pistonCrownY = yp + ENGINE.pistonHeight * 0.55;
+                const chamberHeight = Math.max(0.08, HEAD_DECK_Y - pistonCrownY);
+                cyl.gasMesh.scale.y = chamberHeight;
+                cyl.gasMesh.position.y = pistonCrownY + chamberHeight / 2;
+
+                // 4) 4행정별 상태 판별 및 시각화 (고속 회전 시 연속 고에너지 글로우 전환)
+                let strokeName = '';
+                let strokeColorClass = '';
+                const isInjecting = (localDeg >= 25 && localDeg <= 155);
+                const isSparking = (localDeg >= 352 && localDeg <= 385);
+                const highSpeedGlow = Math.min(1, Math.max(0, (effectiveRpm - 500) / 1800));
+
+                if (localDeg < 180) {
+                    strokeName = '흡입';
+                    strokeColorClass = 'text-sky-400';
+                    cyl.gasMesh.material.color.setHex(0x38bdf8);
+                    cyl.gasMesh.material.opacity = 0.14 + (localDeg / 180) * 0.16;
+                } else if (localDeg < 360) {
+                    strokeName = '압축';
+                    strokeColorClass = 'text-indigo-400';
+                    const compRatio = (localDeg - 180) / 180;
+                    cyl.gasMesh.material.color.setHex(0x6366f1).lerp(new THREE.Color(0xa855f7), compRatio);
+                    cyl.gasMesh.material.opacity = 0.22 + compRatio * 0.35;
+                } else if (localDeg < 540) {
+                    strokeName = '폭발';
+                    strokeColorClass = 'text-orange-400';
+                    const powerProgress = (localDeg - 360) / 180;
+                    cyl.gasMesh.material.color.setHex(0xfffbeb).lerp(new THREE.Color(0xea580c), Math.min(1, powerProgress * 1.6));
+                    cyl.gasMesh.material.opacity = Math.max(0.12, 0.85 * (1 - powerProgress * 0.78));
+
+                    const foEl = document.getElementById(`fo-${cyl.index}`);
+                    foEl.className = 'px-1.5 py-0.5 rounded bg-orange-500 text-slate-950 shadow shadow-orange-500/50 transition-colors';
+                } else {
+                    strokeName = '배기';
+                    strokeColorClass = 'text-rose-400';
+                    const exhProgress = (localDeg - 540) / 180;
+                    cyl.gasMesh.material.color.setHex(0x94a3b8);
+                    cyl.gasMesh.material.opacity = 0.25 * (1 - exhProgress * 0.7);
+                }
+
+                // 초고속 회전 시 연소실이 연속적인 고에너지 오렌지/화이트 글로우로 전환
+                if (state.isPlaying && highSpeedGlow > 0.05) {
+                    cyl.gasMesh.material.color.lerp(new THREE.Color(0xff7b29), highSpeedGlow * 0.78);
+                    cyl.gasMesh.material.opacity = Math.max(cyl.gasMesh.material.opacity, 0.28 + highSpeedGlow * 0.42);
+                }
+
+                // 5) 점화플러그 스파크 효과
+                if (isSparking || (state.isPlaying && highSpeedGlow > 0.35)) {
+                    const intensity = isSparking ? (1 - Math.abs(localDeg - 365) / 22) : (highSpeedGlow * 0.55);
+                    cyl.sparkGlow.material.opacity = Math.max(0, intensity);
+                    cyl.sparkLight.intensity = Math.max(0, intensity * 4.5);
+                } else {
+                    cyl.sparkGlow.material.opacity = 0;
+                    cyl.sparkLight.intensity = 0;
+                }
+
+                // 6) GDI 고압 연료 분사 스프레이 파티클 업데이트 (25° ~ 155°)
+                const posAttr = cyl.sprayPoints.geometry.attributes.position;
+                if (isInjecting || (state.isPlaying && highSpeedGlow > 0.5)) {
+                    cyl.sprayPoints.material.opacity = isInjecting ? 0.88 : highSpeedGlow * 0.38;
+                    const sprayDepth = Math.max(0.45, chamberHeight * 0.92);
+                    const stepDt = state.isPlaying ? Math.max(dt, 0.016) * Math.min(8, Math.max(0.5, effectiveRpm / 30)) : 0.012;
+
+                    for (let p = 0; p < cyl.pData.length; p++) {
+                        const d = cyl.pData[p];
+                        d.life = (d.life + stepDt * d.speed * 2.4) % 1.0;
+
+                        const coneSpread = d.life * 0.75;
+                        const px = cyl.nozzleOrigin.x - d.life * 0.28 + d.spreadX * coneSpread;
+                        const py = cyl.nozzleOrigin.y - d.life * sprayDepth;
+                        const pz = cyl.nozzleOrigin.z - d.life * 0.45 + d.spreadZ * coneSpread;
+
+                        posAttr.setXYZ(p, px, Math.max(pistonCrownY + 0.05, py), pz);
+                    }
+                    posAttr.needsUpdate = true;
+                } else {
+                    cyl.sprayPoints.material.opacity = 0.0;
+                }
+
+                // 7) 실린더 HUD 카드 업데이트
+                document.getElementById(`cyl-angle-${cyl.index}`).textContent = `${Math.floor(localDeg)}°`;
+                const strokeEl = document.getElementById(`cyl-stroke-${cyl.index}`);
+                strokeEl.textContent = strokeName;
+                strokeEl.className = `text-sm font-bold mt-1 ${strokeColorClass}`;
+
+                const injEl = document.getElementById(`cyl-inj-${cyl.index}`);
+                injEl.className = isInjecting
+                    ? 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-400/60 shadow-sm shadow-emerald-500/30'
+                    : 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700';
+
+                const ignEl = document.getElementById(`cyl-ign-${cyl.index}`);
+                ignEl.className = isSparking
+                    ? 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-400/30 text-amber-200 border border-amber-400/80 shadow-sm shadow-amber-400/40'
+                    : 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 border border-slate-700';
+            });
+        }
+
+        // ============================================================================
+        // 5. 카메라 시점 프리셋, RPM/배속 프리셋 & UI 이벤트 바인딩
+        // ============================================================================
+        const CAMERA_PRESETS = {
+            front:    { pos: [0, 4.2, 13.5],    look: [0, 2.8, 0] },
+            side:     { pos: [11.5, 3.6, 1.5],  look: [0, 2.9, 0] },
+            injector: { pos: [-1.8, 6.2, 4.3],  look: [-1.1, 4.7, 0.1] },
+            crank:    { pos: [4.5, -1.6, 8.2],  look: [0, 0.3, 0] }
+        };
+
+        window.setCameraPreset = function(key) {
+            const preset = CAMERA_PRESETS[key];
+            if (!preset) return;
+            state.cameraLerp.targetPos.set(...preset.pos);
+            state.cameraLerp.targetLook.set(...preset.look);
+            state.cameraLerp.active = true;
+        };
+
+        // RPM 프리셋 적용
+        window.setRpmPreset = function(targetRpm) {
+            state.rpm = targetRpm;
+            document.getElementById('rpm-slider').value = rpmToSlider(targetRpm);
+            const rpmValEl = document.getElementById('rpm-value');
+            rpmValEl.textContent = `${targetRpm.toLocaleString()} RPM`;
+            rpmValEl.className = targetRpm >= 6000
+                ? 'font-mono font-bold text-rose-400'
+                : 'font-mono font-bold text-sky-400';
+        };
+
+        // 시간 배속(슬로우 모션) 설정
+        window.setTimeScale = function(scale, label) {
+            state.timeScale = scale;
+            document.getElementById('hud-timescale-badge').textContent = label;
+            document.querySelectorAll('.ts-btn').forEach(btn => {
+                const isActive = Number(btn.dataset.scale) === scale;
+                btn.className = isActive
+                    ? 'ts-btn px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-sky-500 text-slate-950 transition active:scale-95'
+                    : 'ts-btn px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700 hover:bg-slate-700 transition active:scale-95';
+            });
+        };
+
+        function setupUI() {
+            const btnPlayPause = document.getElementById('btn-play-pause');
+            const playIcon = document.getElementById('play-icon');
+            const playText = document.getElementById('play-text');
+
+            function updatePlayButton() {
+                playIcon.textContent = state.isPlaying ? '❚❚' : '▶';
+                playText.textContent = state.isPlaying ? '일시정지' : '재생';
+            }
+
+            btnPlayPause.addEventListener('click', () => {
+                state.isPlaying = !state.isPlaying;
+                updatePlayButton();
+            });
+
+            // +45° / +90° 수동 진행 버튼 (클릭 시 일시정지 상태로 전환하며 정밀 관찰)
+            document.getElementById('btn-step-45').addEventListener('click', () => {
+                state.isPlaying = false;
+                updatePlayButton();
+                state.crankAngle = (state.crankAngle + 45) % 720;
+            });
+
+            document.getElementById('btn-step-90').addEventListener('click', () => {
+                state.isPlaying = false;
+                updatePlayButton();
+                state.crankAngle = (state.crankAngle + 90) % 720;
+            });
+
+            // 로그 스케일 RPM 슬라이더 (5 ~ 7,000 RPM)
+            const rpmSlider = document.getElementById('rpm-slider');
+            const rpmValue = document.getElementById('rpm-value');
+            rpmSlider.value = rpmToSlider(state.rpm);
+            rpmSlider.addEventListener('input', (e) => {
+                const rpm = sliderToRpm(Number(e.target.value));
+                state.rpm = rpm;
+                rpmValue.textContent = `${rpm.toLocaleString()} RPM`;
+                rpmValue.className = rpm >= 6000
+                    ? 'font-mono font-bold text-rose-400'
+                    : 'font-mono font-bold text-sky-400';
+            });
+
+            // 실린더 투명도 슬라이더
+            const opacitySlider = document.getElementById('opacity-slider');
+            const opacityValue = document.getElementById('opacity-value');
+            opacitySlider.addEventListener('input', (e) => {
+                const val = Number(e.target.value);
+                state.blockOpacity = val / 100;
+                opacityValue.textContent = `${val}%`;
+                cylinderBlockMeshes.forEach(mesh => {
+                    mesh.material.opacity = state.blockOpacity;
+                    mesh.visible = val > 0;
+                });
+            });
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // ============================================================================
+        // 6. 메인 애니메이션 루프
+        // ============================================================================
+        let lastTime = 0;
+        function animate(now = 0) {
+            requestAnimationFrame(animate);
+            const dt = Math.min((now - lastTime) / 1000, 0.05);
+            lastTime = now;
+
+            // 부드러운 카메라 프리셋 이동
+            if (state.cameraLerp.active) {
+                camera.position.lerp(state.cameraLerp.targetPos, 0.08);
+                controls.target.lerp(state.cameraLerp.targetLook, 0.08);
+                if (camera.position.distanceTo(state.cameraLerp.targetPos) < 0.05) {
+                    state.cameraLerp.active = false;
+                }
+            }
+
+            updateEngine(dt);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        // 윈도우 로드 완료 후 초기화 및 실행
+        window.onload = function() {
+            initThree();
+            setupUI();
+            lastTime = performance.now();
+            animate(lastTime);
+        };
+    </script>
+</body>
+</html>
